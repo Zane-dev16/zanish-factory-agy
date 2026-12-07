@@ -83,6 +83,14 @@ def resolve_commit(cwd: Path, ref: str) -> str | None:
     return out if rc == 0 and out else None
 
 
+def is_tree_clean(cwd: Path) -> tuple[bool, str]:
+    rc, out, _ = run_git(
+        cwd,
+        ["status", "--porcelain", "--untracked-files=normal", "--", ".", ":(exclude).agents"],
+    )
+    return (rc == 0 and out == ""), out
+
+
 def find_scope_dir(start: Path, max_depth: int = 6) -> Path | None:
     cur = start.resolve()
     for _ in range(max_depth + 1):
@@ -158,6 +166,7 @@ def open_db(scope_dir: Path) -> sqlite3.Connection:
         CREATE TABLE IF NOT EXISTS dispatches (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             conversation_id TEXT NOT NULL,
+            subagent_id TEXT,
             type_name TEXT,
             role TEXT,
             workspace TEXT,
@@ -170,6 +179,9 @@ def open_db(scope_dir: Path) -> sqlite3.Connection:
         );
         """
     )
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(dispatches)").fetchall()}
+    if "subagent_id" not in cols:
+        conn.execute("ALTER TABLE dispatches ADD COLUMN subagent_id TEXT")
     conn.commit()
     return conn
 
@@ -543,8 +555,18 @@ def cmd_check(args: argparse.Namespace) -> int:
         return 1
 
     sha = resolve_commit(run_cwd, "HEAD") or "no-commit"
-    rc_st, dirty_out, _ = run_git(run_cwd, ["status", "--porcelain", "--untracked-files=no", "--", ".", ":(exclude).agents/factory"])
-    clean = (rc_st == 0 and dirty_out == "")
+    clean, dirty_out = is_tree_clean(run_cwd)
+    dry_run = bool(getattr(args, "dry_run", False))
+
+    if not clean and not dry_run:
+        dirty_preview = ", ".join(l.strip() for l in dirty_out.splitlines()[:5])
+        print(
+            f"Refused: working tree is dirty in {run_cwd} (tree dirty; commit changes first or pass --dry-run to run without stamping).",
+            file=sys.stderr,
+        )
+        if dirty_preview:
+            print(f"Dirty paths: {dirty_preview}", file=sys.stderr)
+        return 1
 
     try:
         proc = subprocess.run(
@@ -563,6 +585,13 @@ def cmd_check(args: argparse.Namespace) -> int:
     tail_lines = [l for l in combined.splitlines() if l.strip()][-6:]
     summary = "\n".join(tail_lines)[:400]
     ok = (exit_code == 0) and clean and (sha != "no-commit")
+
+    if dry_run:
+        tree_label = "clean" if clean else "dirty"
+        print(f"Dry-run check {'PASS' if exit_code == 0 else 'FAIL'} at {sha} (exit {exit_code}, tree {tree_label}, not stamped) in {run_cwd}")
+        if summary:
+            print(summary)
+        return 0 if exit_code == 0 else 1
 
     conn = open_db(scope_dir)
     try:
@@ -609,11 +638,23 @@ def cmd_review(args: argparse.Namespace) -> int:
         print("Refused: both --standards and --spec require non-empty findings/evidence.", file=sys.stderr)
         return 1
 
+    head = resolve_commit(run_cwd, "HEAD")
+    clean, _ = is_tree_clean(run_cwd)
+    allow_dirty = bool(getattr(args, "allow_dirty", False))
+    dirty_block = (not clean) and (canonical == head or args.verify_ok is True)
+    if dirty_block and not allow_dirty:
+        print(
+            f"Refused: working tree is dirty in {run_cwd}; commit changes before recording an exact-SHA review "
+            "(or pass --allow-dirty to record a non-passing draft review).",
+            file=sys.stderr,
+        )
+        return 1
+
     verify_ok: int | None = None
     if args.verify_ok is not None:
         verify_ok = 1 if args.verify_ok else 0
 
-    approved = bool(args.standards_ok and args.spec_ok and (args.verify_ok is not False))
+    approved = bool(args.standards_ok and args.spec_ok and (args.verify_ok is not False) and not dirty_block)
 
     conn = open_db(scope_dir)
     try:
@@ -645,6 +686,8 @@ def cmd_review(args: argparse.Namespace) -> int:
     axes = f"standards={'PASS' if args.standards_ok else 'FAIL'} spec={'PASS' if args.spec_ok else 'FAIL'}"
     if args.verify_ok is not None:
         axes += f" verify={'PASS' if args.verify_ok else 'FAIL'}"
+    if dirty_block:
+        axes += " tree=DIRTY"
     print(f"Recorded review at {canonical}: {'PASS' if approved else 'FAIL'} ({axes})")
     return 0
 
@@ -714,7 +757,10 @@ def cmd_status(args: argparse.Namespace) -> int:
         strict_failures.append(f"recorded review is stale ({last_review['sha'][:7]} != HEAD {head[:7]})")
     elif last_review["ok"]:
         review_state = "pass"
-        review_detail = f"PASS at {last_review['sha'][:7]} (standards=PASS, spec=PASS)"
+        axes = "standards=PASS, spec=PASS"
+        if last_review["verify_ok"] == 1:
+            axes += ", verify=PASS"
+        review_detail = f"PASS at {last_review['sha'][:7]} ({axes})"
     else:
         failed_axes = []
         if not last_review["standards_ok"]:
@@ -782,7 +828,13 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"Commits: {commits_detail}")
         print(f"Verify:  {vskill or 'none yet (run /setup-factory Task Zero)'}")
         if dispatches:
-            print(f"Subagents logged ({len(dispatches)} recent): " + ", ".join(f"{d['role'] or d['type_name'] or 'agent'}[{d['conversation_id'][:8]}]" for d in dispatches[:5]))
+            print(
+                f"Subagents logged ({len(dispatches)} recent): "
+                + ", ".join(
+                    f"{d['role'] or d['type_name'] or 'agent'}[{(d['subagent_id'] or d['conversation_id'])[:8]}]"
+                    for d in dispatches[:5]
+                )
+            )
         if args.strict and strict_failures:
             print("STRICT FAIL: " + "; ".join(strict_failures))
 
@@ -809,6 +861,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_check.add_argument("dir", nargs="?", default=".")
     s_check.add_argument("--cwd", default=None)
     s_check.add_argument("--timeout", type=int, default=900)
+    s_check.add_argument("--dry-run", action="store_true", help="Run check without stamping SQLite or requiring a clean tree")
     s_check.set_defaults(func=cmd_check)
 
     s_rev = sub.add_parser("review", help="Record an optional two-axis review on an exact commit SHA")
@@ -823,6 +876,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_rev.add_argument("--verify", default=None)
     s_rev.add_argument("--reviewer", default=None)
     s_rev.add_argument("--summary", default=None)
+    s_rev.add_argument("--allow-dirty", action="store_true", help="Record a non-passing draft review on a dirty tree")
     s_rev.set_defaults(func=cmd_review)
 
     s_st = sub.add_parser("status", help="Inspect exact-SHA check, optional review, and commit range")
