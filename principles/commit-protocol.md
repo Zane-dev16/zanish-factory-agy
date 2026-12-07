@@ -11,5 +11,10 @@ Every commit in a factory-configured repository is mechanically checked by `comm
 - **Identity:** `git config user.name` and `user.email` must match `identity` in `.agents/factory.json` exactly. Never use `GIT_AUTHOR_*`/`GIT_COMMITTER_*` env overrides, `-c`, or `--author`.
 - **Never bypass hooks:** Do not use `--no-verify`; pre-merge range checks re-validate every commit in `base..HEAD`.
 
+## Examples
+- **Good:** `feat(factory): stamp exact head sha`
+- **Bad:** `WIP: updated stuff.` (uppercase `WIP`, missing scope, trailing period)
+- Run `python3 "<plugin>/scripts/commit-guard.py" --example` for a live valid subject line.
+
 ## Managing Scopes
 Edit `"commitScopes": ["my-app", "docs", "chore"]` in `.agents/factory.json` at any time (each entry matches `^[a-z-]+$`). The guard reads it live on the next commit.

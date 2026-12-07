@@ -5,15 +5,17 @@ Reviews run in a **fresh context that did not author the commit**. Keep **Standa
 ## Axis 1 — Standards (`git diff <base>...<sha>`)
 Does the diff conform to the repo’s documented coding standards and our building craft?
 
+**Blocking vs Advisory:** Any hard-check breach or explicit documented repo-standard violation fails Standards immediately. Fowler code smells are advisory labelled judgement calls unless severe or explicitly forbidden by repo standards.
+
 **Hard checks (cite `file:line` for every finding):**
 - **No comments violation:** Narrating comments, commented-out code, stray TODOs, or workaround-rationalizing comments explaining away a defect instead of fixing it.
-- **Commit protocol:** Conventional subject, declared scope, recorded identity, no bypassed hooks.
+- **Commit protocol:** Conventional subject, declared scope, recorded identity, no bypassed hooks. When command execution is available, verify mechanically via `bash "<plugin>/scripts/check-commits.sh" "<repo>"` or `python3 "<plugin>/scripts/commit-guard.py" --range <base>..HEAD "<repo>"` instead of eyeballing commit headers.
 - **No dead code:** Unused exports, leftover scaffolding, unreferenced helpers, or speculative abstractions.
 - **Tests for behavior:** Behavior changes carry tests that fail without the change.
 - **No prose where a check belongs:** Rules that belong in a test, type, linter, or hook should be enforced there, not in comments or docs.
 - **Named shapes & depth:** Reuses existing domain shapes and deep modules instead of re-inventing scattered conditionals or shallow pass-throughs.
 
-**Code smell baseline (Fowler — always judgement calls; documented repo standards override):**
+**Code smell baseline (Fowler — advisory judgement calls; documented repo standards override):**
 Skip anything automated tooling already enforces. Flag as labelled judgement calls with hunk citations:
 - **Mysterious Name** — identifier doesn’t reveal what it holds or does.
 - **Duplicated Code** — same logic shape repeated across hunks/files.
