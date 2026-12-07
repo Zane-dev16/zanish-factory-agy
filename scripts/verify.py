@@ -160,19 +160,69 @@ def test_commit_guard_and_exact_sha_ledger() -> None:
         st0 = run([sys.executable, str(FACTORY_PY), "status", str(repo), "--strict"], env=env)
         check(st0.returncode != 0 and "NOT RUN" in st0.stdout, "status --strict fails before check runs", st0.stdout)
 
-        # Dirty tracked tree fails check
+        # Dirty tracked tree fails fast without running check command or writing checks row
+        (repo / "check.sh").write_text("#!/usr/bin/env bash\necho ran >> ran.log\nexit 0\n", encoding="utf-8")
+        (repo / "check.sh").chmod(0o755)
+        run(["git", "add", "check.sh"], cwd=repo)
+        run(["git", "commit", "-m", "chore(app): log check invocations"], cwd=repo, env=env)
+        sha1 = run(["git", "rev-parse", "HEAD"], cwd=repo).stdout.strip()
+
         (repo / "README.md").write_text("# dirty\n", encoding="utf-8")
         chk_dirty = run([sys.executable, str(FACTORY_PY), "check", str(repo)], env=env)
-        check(chk_dirty.returncode != 0 and "tree dirty" in chk_dirty.stdout, "check fails on dirty tracked tree", chk_dirty.stdout)
+        check(chk_dirty.returncode != 0 and "tree dirty" in (chk_dirty.stdout + chk_dirty.stderr), "check fails fast on dirty tracked tree", chk_dirty.stdout + chk_dirty.stderr)
+        check(not (repo / "ran.log").exists(), "dirty-tree check does not wastefully execute check command")
 
-        # Clean tree passes check
+        # --dry-run runs check on dirty tree without stamping
+        chk_dry = run([sys.executable, str(FACTORY_PY), "check", str(repo), "--dry-run"], env=env)
+        check(chk_dry.returncode == 0 and "not stamped" in chk_dry.stdout and (repo / "ran.log").exists(), "check --dry-run runs without stamping SQLite", chk_dry.stdout + chk_dry.stderr)
+        (repo / "ran.log").unlink()
+
+        # review refuses dirty working tree on HEAD by default (does not record a review)
+        rev_dirty = run(
+            [
+                sys.executable, str(FACTORY_PY), "review", str(repo),
+                "--sha", sha1,
+                "--standards-ok", "true", "--standards", "ok",
+                "--spec-ok", "true", "--spec", "ok",
+            ],
+            env=env,
+        )
+        check(rev_dirty.returncode != 0 and "dirty" in rev_dirty.stderr.lower(), "review refuses dirty working tree by default", rev_dirty.stderr)
+
+        # Untracked source file also marks tree dirty (while .agents/ stays ignored)
         run(["git", "checkout", "--", "README.md"], cwd=repo)
+        (repo / "new_untracked.py").write_text("x = 1\n", encoding="utf-8")
+        chk_untracked = run([sys.executable, str(FACTORY_PY), "check", str(repo)], env=env)
+        check(chk_untracked.returncode != 0 and "tree dirty" in (chk_untracked.stdout + chk_untracked.stderr), "untracked source file marks tree dirty", chk_untracked.stdout + chk_untracked.stderr)
+        (repo / "new_untracked.py").unlink()
+
+        # Clean tree passes check (restore pure exit-0 check.sh so ran.log doesn't dirty tree)
+        (repo / "check.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        (repo / "check.sh").chmod(0o755)
+        run(["git", "add", "check.sh"], cwd=repo)
+        run(["git", "commit", "-m", "chore(app): restore clean check script"], cwd=repo, env=env)
+        sha1 = run(["git", "rev-parse", "HEAD"], cwd=repo).stdout.strip()
         chk_ok = run([sys.executable, str(FACTORY_PY), "check", str(repo)], env=env)
         check(chk_ok.returncode == 0 and f"PASS at {sha1}" in chk_ok.stdout, "check passes on clean tree at exact SHA", chk_ok.stdout)
 
         # CRITICAL FLEXIBILITY RULE: status --strict PASSES with NO review recorded!
         st1 = run([sys.executable, str(FACTORY_PY), "status", str(repo), "--strict"], env=env)
         check(st1.returncode == 0 and "none recorded (optional)" in st1.stdout, "status --strict passes without requiring a reviewer", st1.stdout)
+
+        # --allow-dirty records a non-passing draft verdict (never stamps PASS on dirty tree)
+        (repo / "README.md").write_text("# draft dirty\n", encoding="utf-8")
+        rev_draft = run(
+            [
+                sys.executable, str(FACTORY_PY), "review", str(repo),
+                "--sha", sha1,
+                "--standards-ok", "true", "--standards", "ok",
+                "--spec-ok", "true", "--spec", "ok",
+                "--allow-dirty",
+            ],
+            env=env,
+        )
+        check(rev_draft.returncode == 0 and "FAIL" in rev_draft.stdout and "tree=DIRTY" in rev_draft.stdout, "review --allow-dirty records non-passing draft verdict", rev_draft.stdout)
+        run(["git", "checkout", "--", "README.md"], cwd=repo)
 
         # Record a passing two-axis review on sha1
         rev_missing = run(
@@ -193,7 +243,7 @@ def test_commit_guard_and_exact_sha_ledger() -> None:
         )
         check(rev_ok.returncode == 0 and "PASS" in rev_ok.stdout, "two-axis review records PASS on exact SHA", rev_ok.stdout)
         st2 = run([sys.executable, str(FACTORY_PY), "status", str(repo), "--strict"], env=env)
-        check(st2.returncode == 0 and f"PASS at {sha1[:7]}" in st2.stdout, "status --strict passes with matching check + review", st2.stdout)
+        check(st2.returncode == 0 and f"PASS at {sha1[:7]}" in st2.stdout and "verify=PASS" in st2.stdout, "status --strict passes with matching check + verified review (verify=PASS)", st2.stdout)
 
         # New commit invalidates BOTH check and review (anti-staleness!)
         (repo / "README.md").write_text("# v2\n", encoding="utf-8")
@@ -239,25 +289,76 @@ def test_hooks() -> None:
         h2 = run([sys.executable, str(HOOK_PY)], env=env, stdin_text=p2)
         check(json.loads(h2.stdout) == {}, "PreInvocation does not duplicate systemMessage in same conversation")
 
-        # PostToolUse on invoke_subagent logs dispatch into SQLite
+        # PostToolUse on invoke_subagent extracts spawned subagent_id from transcript and suppresses its SessionStart
+        parent_tx = repo / ".agents" / "factory" / "parent-tx.jsonl"
+        parent_tx.write_text(
+            json.dumps({
+                "step_index": 12,
+                "type": "GENERIC",
+                "content": 'Created the following subagent:\n{\n  "conversationId": "sub-auth-9999"\n}',
+            }) + "\n",
+            encoding="utf-8",
+        )
         p3 = json.dumps({
             "hookEventName": "PostToolUse",
             "cwd": str(repo),
             "conversationId": "conv-1",
+            "stepIdx": 12,
+            "transcriptPath": str(parent_tx),
             "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "builder", "Role": "Auth Builder", "Workspace": "share"}},
         })
         h3 = run([sys.executable, str(HOOK_PY)], env=env, stdin_text=p3)
         check(json.loads(h3.stdout) == {}, "PostToolUse returns empty JSON")
+        st_txt = run([sys.executable, str(FACTORY_PY), "status", str(repo)], env=env).stdout
         st = json.loads(run([sys.executable, str(FACTORY_PY), "status", str(repo), "--json"], env=env).stdout)
-        check(len(st["recentDispatches"]) == 1 and st["recentDispatches"][0]["role"] == "Auth Builder", "PostToolUse recorded subagent dispatch in SQLite")
+        check(
+            len(st["recentDispatches"]) == 1
+            and st["recentDispatches"][0]["role"] == "Auth Builder"
+            and st["recentDispatches"][0]["subagent_id"] == "sub-auth-9999",
+            "PostToolUse recorded spawned subagent_id in SQLite",
+            str(st["recentDispatches"]),
+        )
+        check("Auth Builder[sub-auth]" in st_txt, "status displays spawned subagent ID instead of parent ID", st_txt)
 
-        # "stop factory" turns mode off cleanly
+        # Spawned subagent's SessionStart must NOT receive coordinator-only injection
+        p_sub = json.dumps({"hookEventName": "SessionStart", "cwd": str(repo), "conversationId": "sub-auth-9999"})
+        h_sub = run([sys.executable, str(HOOK_PY)], env=env, stdin_text=p_sub)
+        check(json.loads(h_sub.stdout) == {}, "spawned subagent SessionStart suppresses coordinator injection", h_sub.stdout)
+
+        # Defense-in-depth: even without prior PostToolUse, subagent transcript suppresses SessionStart/PreInvocation
+        sub_tx = repo / ".agents" / "factory" / "sub-tx.jsonl"
+        sub_tx.write_text(
+            json.dumps({
+                "step_index": 0,
+                "type": "SYSTEM_MESSAGE",
+                "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-07T00:00:00Z sender=conv-1 content=Do work\n</SYSTEM_MESSAGE>",
+            }) + "\n",
+            encoding="utf-8",
+        )
+        p_sub2 = json.dumps({
+            "hookEventName": "PreInvocation",
+            "cwd": str(repo),
+            "conversationId": "sub-unseen-2222",
+            "lastUserInput": "",
+            "transcriptPath": str(sub_tx),
+        })
+        h_sub2 = run([sys.executable, str(HOOK_PY)], env=env, stdin_text=p_sub2)
+        check(json.loads(h_sub2.stdout) == {}, "transcript fallback suppresses coordinator injection for subagents", h_sub2.stdout)
+
+        # "stop factory" turns mode off cleanly, and "start factory" turns it back on
         p4 = json.dumps({"hookEventName": "PreInvocation", "cwd": str(repo), "conversationId": "conv-1", "lastUserInput": "stop factory"})
         h4 = run([sys.executable, str(HOOK_PY)], env=env, stdin_text=p4)
         out4 = json.loads(h4.stdout)
         check("OFF" in out4["injectSteps"][0]["systemMessage"]["systemMessage"], "stop factory injects OFF notice")
         cfg = json.loads((repo / ".agents" / "factory.json").read_text(encoding="utf-8"))
         check(cfg["mode"] == "off", "stop factory persists mode=off in .agents/factory.json")
+
+        p5 = json.dumps({"hookEventName": "PreInvocation", "cwd": str(repo), "conversationId": "conv-1", "lastUserInput": "start factory"})
+        h5 = run([sys.executable, str(HOOK_PY)], env=env, stdin_text=p5)
+        out5 = json.loads(h5.stdout)
+        check("Factory mode is ON" in out5["injectSteps"][0]["systemMessage"]["systemMessage"], "start factory re-enables and injects ON notice")
+        cfg2 = json.loads((repo / ".agents" / "factory.json").read_text(encoding="utf-8"))
+        check(cfg2["mode"] == "on", "start factory persists mode=on in .agents/factory.json")
 
 
 def main() -> int:
