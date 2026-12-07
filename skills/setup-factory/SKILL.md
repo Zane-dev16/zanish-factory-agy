@@ -1,35 +1,34 @@
 ---
 name: setup-factory
 description: >-
-  Create or idempotently update AGY Factory in the current repository: detects check command and
-  commit scopes, wires the commit-msg git hook, writes .agents/factory.json, excludes runtime state
-  in .git/info/exclude, and runs Task Zero to generate and prove a project verification skill.
+  Initializes or idempotently repairs AGY Factory in a repository by configuring git identity,
+  commit-msg hooks, .agents/factory.json, git excludes, and Task Zero verification. Use when
+  bootstrapping a repository for factory mode or repairing factory config and hooks. Do not use
+  for ongoing subagent coordination (use factory) or standalone verification authoring after setup
+  (use create-verification).
 ---
 
 # Setup AGY Factory
 
-Initialize or repair AGY Factory in the current project repository.
+Initialize or idempotently repair AGY Factory in the current repository.
 
-## 1. Run Deterministic Setup
+## 1. Run & Handle Outcomes
 
-Resolve `../../scripts/factory.py` relative to this `SKILL.md` directory and run:
+Resolve `<plugin>` as the directory two levels above this `SKILL.md` (`../..`), then run:
 
 ```bash
 python3 "<plugin>/scripts/factory.py" setup .
 ```
 
-What this does deterministically (safe and idempotent to re-run):
-- Verifies git identity (`git config user.name` and `user.email`) — fails closed if unset in a git repo (ask the user to configure git identity, or pass `--allow-missing-identity` only if explicitly requested).
-- Inspects the repo for languages, docs, tests, UI, and an existing check command (`scripts/prove.sh` or `package.json` `scripts.test`).
-- Observes conventional commit scopes from recent git history, or bootstraps `[<repo-slug>, "docs", "chore"]` on fresh repos.
-- Wires `core.hooksPath` to the plugin’s tracked `commit-msg` hook (`scripts/hooks/commit-msg`).
-- Adds `.agents/factory/` to `.git/info/exclude` without touching `.gitignore`.
-- Writes or idempotently updates `.agents/factory.json` (preserving user edits and leaving the file byte-identical when nothing changed).
+The command is deterministic and safe to re-run (preserves existing user settings and leaves `.agents/factory.json` byte-identical when nothing changes). Handle its outcome:
 
-If the repo has a custom test/check command that wasn’t auto-detected, or the user wants custom `commitScopes`, ask one concise question via `ask_question` and re-run with `--check "<cmd>"` and/or `--scopes "a,b,c"`.
+- **Missing git identity (fail-closed):** If setup exits non-zero because `git config user.name` or `user.email` is unset, ask the user to configure git identity and re-run. Pass `--allow-missing-identity` only if the user explicitly requests it.
+- **Custom check command or scopes:** If no check command was auto-detected or the user wants custom `commitScopes`, ask one concise question via `ask_question` and re-run with `--check "<cmd>"` and/or `--scopes "a,b,c"`.
+- **Exit 0:** Review the printed summary (fresh creation reports hooks, excludes, scopes, check, and verification skill; idempotent updates report `Changed:` / `Unchanged:`) and proceed to Step 2.
 
 ## 2. Task Zero — Generate & Prove Verification Skill (First Setup Only)
 
-Check if `.agents/skills/verify-<app>/SKILL.md` already exists in the project:
-- **If it exists:** Setup is complete. Summarize what changed and hand over.
-- **If it does not exist:** Read `../create-verification/SKILL.md` (or spawn a builder subagent to execute it) to interview the repo, generate `.agents/skills/verify-<app>/SKILL.md` + `features/*.md`, and **prove one feature end to end** before finishing. Never-executed counts as draft.
+Check whether `.agents/skills/verify-<app>/SKILL.md` exists in the repository:
+
+- **Exists:** Done. Summarize what changed and hand over.
+- **Missing:** Resolve `../create-verification/SKILL.md` relative to **this skill directory** (the parent of this `SKILL.md`, never the current working directory). Read it (or spawn a builder subagent with that resolved path) to interview the repo, generate `.agents/skills/verify-<app>/SKILL.md` + `features/*.md`, and **prove one feature end to end** before finishing. Never-executed counts as draft, not done.
