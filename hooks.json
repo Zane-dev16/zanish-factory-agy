@@ -1,0 +1,30 @@
+{
+  "factory-lifecycle": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/hook.py",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/hook.py",
+        "timeout": 10
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "invoke_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./scripts/hook.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
