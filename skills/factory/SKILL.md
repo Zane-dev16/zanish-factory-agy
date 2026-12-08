@@ -52,7 +52,8 @@ python3 "<plugin>/scripts/factory.py" status "<repo>" --strict
 ```
 
 - `check` runs the repo’s configured check on a clean tree and stamps the exact `HEAD` SHA. Any later commit automatically marks earlier checks and reviews **STALE**.
-- **Reviewers are always optional:** Skip review whenever the task does not need one. `status --strict` fails on missing/stale checks, bad commits, or failed/stale reviews—never on an omitted optional review.
+- **Reviewers are always optional:** Skip review whenever the task does not need one. `status --strict` fails on missing/stale checks, bad commits, or unresolved failed reviews—never on an omitted optional review.
+- **Land when green:** Once all gates you chose (`check`, any optional reviewer/verifier, and `status --strict`) pass, merge onto the target branch and push (unless the user/repo opted out, or remote branch protection requires a PR).
 
 ## 4. Mode, Blockers & Bootstrap
 
