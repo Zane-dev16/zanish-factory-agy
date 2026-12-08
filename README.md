@@ -19,31 +19,49 @@ The mechanics stay featherweight; **the real craft lives in the structured `prin
 
 ## Install
 
+Install directly from GitHub with Antigravity CLI:
+
+```bash
+agy plugin install https://github.com/Zane-dev16/zanish-factory-agy
+```
+
+Verify installation:
+
+```bash
+agy plugin list
+agy plugin validate https://github.com/Zane-dev16/zanish-factory-agy --strict
+```
+
+Or install from a local clone (for editing `principles/` or developing the plugin):
+
 ```bash
 git clone https://github.com/Zane-dev16/zanish-factory-agy.git
-cd zanish-factory-agy
-agy plugin validate . --strict
-agy plugin install "$PWD"
+agy plugin install ./zanish-factory-agy
 ```
+
+*(Using Pi instead of Antigravity? See the sister Pi package: [Zane-dev16/zanish-factory](https://github.com/Zane-dev16/zanish-factory).)*
 
 ## Setup a Project
 
-Ensure git identity is configured (`git config user.name && git config user.email`), then run `/setup-factory` inside `agy` or:
+Ensure git identity is configured (`git config user.name && git config user.email`), open `agy` inside your repo, and run `/setup-factory` (or run the CLI directly):
 
 ```bash
-python3 /path/to/zanish-factory-agy/scripts/factory.py setup /path/to/your-repo
+python3 ~/.gemini/config/plugins/zanish-factory-agy/scripts/factory.py setup .
 ```
 
 Setup writes `.agents/factory.json`, excludes `.agents/factory/` via `.git/info/exclude`, wires `core.hooksPath` to `scripts/hooks/commit-msg`, and prompts Task Zero to generate and prove `.agents/skills/verify-<app>/SKILL.md`.
 
+Toggle factory mode anytime by saying `start factory` / `stop factory` in chat, or via `factory.py mode on|off|status`.
+
 ## CLI Reference
 
 ```bash
-python3 scripts/factory.py setup [dir]          # Create or idempotently update
-python3 scripts/factory.py check [dir]          # Run check on clean HEAD & stamp SHA
-python3 scripts/factory.py status [dir] --strict # Honest SHA/range status (review optional)
-python3 scripts/factory.py mode on|off|status   # Toggle factory mode
-python3 scripts/verify.py                       # Run plugin test suite
+python3 scripts/factory.py setup [dir]             # Create or idempotently update
+python3 scripts/factory.py check [dir] [--dry-run] # Run check on clean HEAD & stamp SHA
+python3 scripts/factory.py review [dir] ...        # Optional cold review on clean exact SHA
+python3 scripts/factory.py status [dir] --strict   # Honest SHA/range status (review optional)
+python3 scripts/factory.py mode on|off|status      # Toggle factory mode
+python3 scripts/verify.py                          # Run plugin test suite
 ```
 
 ## Layout
