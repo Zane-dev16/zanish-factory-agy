@@ -2,7 +2,7 @@
 """Antigravity lifecycle hook handler for zanish-factory-agy.
 
 Handles:
-  - SessionStart / PreInvocation: injects factory mode context ONCE per conversation
+  - PreInvocation: injects factory mode context ONCE per conversation
     (no repeated trajectory bloat), and handles natural deactivation ("stop factory").
   - PostToolUse (invoke_subagent): logs spawned subagent runtime metadata into state.sqlite.
 """
@@ -239,7 +239,7 @@ def main() -> int:
                 }
             )
 
-    if event in {"SessionStart", "PreInvocation"} and config.get("mode") == "on":
+    if event == "PreInvocation" and config.get("mode") == "on":
         if is_subagent_session(payload):
             if conv_id:
                 conn = fac.open_db(scope_dir)

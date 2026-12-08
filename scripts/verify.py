@@ -254,8 +254,12 @@ def test_commit_guard_and_exact_sha_ledger() -> None:
         st3 = run([sys.executable, str(FACTORY_PY), "status", str(repo), "--strict"], env=env)
         check(st3.returncode != 0 and "STALE" in st3.stdout and sha2[:7] in st3.stdout, "new commit marks earlier check and review STALE", st3.stdout)
 
-        # Failing review axis fails status --strict even if check passes on sha2
+        # Older PASS review does NOT lock out new commit once check passes on HEAD
         run([sys.executable, str(FACTORY_PY), "check", str(repo)], env=env)
+        st_older_pass = run([sys.executable, str(FACTORY_PY), "status", str(repo), "--strict"], env=env)
+        check(st_older_pass.returncode == 0 and "STALE (PASS" in st_older_pass.stdout, "older PASS review does not fail status --strict", st_older_pass.stdout)
+
+        # Failing review axis fails status --strict when on HEAD (sha2)
         rev_fail = run(
             [
                 sys.executable, str(FACTORY_PY), "review", str(repo),
@@ -269,6 +273,23 @@ def test_commit_guard_and_exact_sha_ledger() -> None:
         st4 = run([sys.executable, str(FACTORY_PY), "status", str(repo), "--strict"], env=env)
         check(st4.returncode != 0 and "FAIL" in st4.stdout and "STANDARDS" in st4.stdout, "status --strict flags failing review axis", st4.stdout)
 
+        # Older FAIL review still fails status --strict when failed SHA is an ancestor of HEAD
+        (repo / "README.md").write_text("# v3\n", encoding="utf-8")
+        run(["git", "add", "README.md"], cwd=repo)
+        run(["git", "commit", "-m", "docs(docs): v3 on top of failed sha2"], cwd=repo, env=env)
+        run([sys.executable, str(FACTORY_PY), "check", str(repo)], env=env)
+        st_anc_fail = run([sys.executable, str(FACTORY_PY), "status", str(repo), "--strict"], env=env)
+        check(st_anc_fail.returncode != 0 and "unresolved review FAIL at ancestor" in st_anc_fail.stdout, "older FAIL review on ancestor fails status --strict", st_anc_fail.stdout)
+
+        # Older FAIL review on an abandoned branch (not ancestor of HEAD) does NOT fail status --strict
+        run(["git", "checkout", "-b", "clean-branch", sha1], cwd=repo)
+        (repo / "README.md").write_text("# v4 clean\n", encoding="utf-8")
+        run(["git", "add", "README.md"], cwd=repo)
+        run(["git", "commit", "-m", "docs(docs): clean branch from sha1"], cwd=repo, env=env)
+        run([sys.executable, str(FACTORY_PY), "check", str(repo)], env=env)
+        st_abandoned = run([sys.executable, str(FACTORY_PY), "status", str(repo), "--strict"], env=env)
+        check(st_abandoned.returncode == 0 and "STALE (FAIL" in st_abandoned.stdout, "older FAIL review on abandoned branch does not fail status --strict", st_abandoned.stdout)
+
 
 def test_hooks() -> None:
     with tempfile.TemporaryDirectory() as td:
@@ -278,16 +299,21 @@ def test_hooks() -> None:
         env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "PLUGIN_ROOT": str(ROOT)}
         run([sys.executable, str(FACTORY_PY), "setup", str(repo)], env=env)
 
-        # SessionStart injects once
-        p1 = json.dumps({"hookEventName": "SessionStart", "cwd": str(repo), "conversationId": "conv-1"})
+        # SessionStart is silent (returns {}) to avoid subagent startup race
+        p0 = json.dumps({"hookEventName": "SessionStart", "cwd": str(repo), "conversationId": "conv-1"})
+        h0 = run([sys.executable, str(HOOK_PY)], env=env, stdin_text=p0)
+        check(json.loads(h0.stdout) == {}, "SessionStart is silent and does not inject")
+
+        # First PreInvocation injects once
+        p1 = json.dumps({"hookEventName": "PreInvocation", "cwd": str(repo), "conversationId": "conv-1", "lastUserInput": "build feature x"})
         h1 = run([sys.executable, str(HOOK_PY)], env=env, stdin_text=p1)
         out1 = json.loads(h1.stdout)
-        check("injectSteps" in out1 and "Factory mode is ON" in out1["injectSteps"][0]["systemMessage"]["systemMessage"], "SessionStart injects factory context")
+        check("injectSteps" in out1 and "Factory mode is ON" in out1["injectSteps"][0]["systemMessage"]["systemMessage"], "first PreInvocation injects factory context")
 
         # Subsequent PreInvocation in same conversation does NOT duplicate injection
-        p2 = json.dumps({"hookEventName": "PreInvocation", "cwd": str(repo), "conversationId": "conv-1", "lastUserInput": "build feature x"})
+        p2 = json.dumps({"hookEventName": "PreInvocation", "cwd": str(repo), "conversationId": "conv-1", "lastUserInput": "continue"})
         h2 = run([sys.executable, str(HOOK_PY)], env=env, stdin_text=p2)
-        check(json.loads(h2.stdout) == {}, "PreInvocation does not duplicate systemMessage in same conversation")
+        check(json.loads(h2.stdout) == {}, "second PreInvocation does not duplicate systemMessage in same conversation")
 
         # PostToolUse on invoke_subagent extracts spawned subagent_id from transcript and suppresses its SessionStart
         parent_tx = repo / ".agents" / "factory" / "parent-tx.jsonl"
@@ -320,10 +346,10 @@ def test_hooks() -> None:
         )
         check("Auth Builder[sub-auth]" in st_txt, "status displays spawned subagent ID instead of parent ID", st_txt)
 
-        # Spawned subagent's SessionStart must NOT receive coordinator-only injection
-        p_sub = json.dumps({"hookEventName": "SessionStart", "cwd": str(repo), "conversationId": "sub-auth-9999"})
+        # Spawned subagent's PreInvocation must NOT receive coordinator-only injection
+        p_sub = json.dumps({"hookEventName": "PreInvocation", "cwd": str(repo), "conversationId": "sub-auth-9999", "lastUserInput": ""})
         h_sub = run([sys.executable, str(HOOK_PY)], env=env, stdin_text=p_sub)
-        check(json.loads(h_sub.stdout) == {}, "spawned subagent SessionStart suppresses coordinator injection", h_sub.stdout)
+        check(json.loads(h_sub.stdout) == {}, "spawned subagent PreInvocation suppresses coordinator injection", h_sub.stdout)
 
         # Defense-in-depth: even without prior PostToolUse, subagent transcript suppresses SessionStart/PreInvocation
         sub_tx = repo / ".agents" / "factory" / "sub-tx.jsonl"

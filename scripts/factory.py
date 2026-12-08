@@ -754,7 +754,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     elif head and last_review["sha"] != head:
         review_state = "stale"
         review_detail = f"STALE ({'PASS' if last_review['ok'] else 'FAIL'} at {last_review['sha'][:7]}, HEAD is now {head[:7]})"
-        strict_failures.append(f"recorded review is stale ({last_review['sha'][:7]} != HEAD {head[:7]})")
+        if not last_review["ok"]:
+            rc, _, _ = run_git(run_cwd, ["merge-base", "--is-ancestor", last_review["sha"], "HEAD"])
+            if rc == 0:
+                strict_failures.append(f"unresolved review FAIL at ancestor {last_review['sha'][:7]} (HEAD is {head[:7]})")
     elif last_review["ok"]:
         review_state = "pass"
         axes = "standards=PASS, spec=PASS"

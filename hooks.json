@@ -1,12 +1,5 @@
 {
   "factory-lifecycle": {
-    "SessionStart": [
-      {
-        "type": "command",
-        "command": "python3 ./scripts/hook.py",
-        "timeout": 10
-      }
-    ],
     "PreInvocation": [
       {
         "type": "command",
