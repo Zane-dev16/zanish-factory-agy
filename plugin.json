@@ -1,9 +1,28 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "zanish-factory-agy",
-  "version": "0.1.0",
-  "description": "Ultra-thin Antigravity-native software factory plugin for typed, persistent, multiplayer agent teams with exact-commit honesty and commit-protocol guards.",
-  "author": "Irell Zane",
+  "displayName": "Zanish Factory",
+  "version": "0.1.1",
+  "description": "Coordinate typed, persistent multi-agent teams with per-role principle routing, exact-commit verification, and commit-protocol hooks.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Set up Zanish Factory in this repository with /setup-factory",
+    "Turn factory mode on and plan the next task with specialist subagents",
+    "Create a project verification skill for this repository with /create-verification"
+  ],
+  "author": {
+    "name": "Irell Zane",
+    "url": "https://github.com/Zane-dev16"
+  },
   "homepage": "https://github.com/Zane-dev16/zanish-factory-agy",
   "repository": "https://github.com/Zane-dev16/zanish-factory-agy",
-  "logo": "assets/logo.svg"
+  "license": "MIT",
+  "keywords": [
+    "factory",
+    "multi-agent",
+    "subagents",
+    "orchestration",
+    "verification",
+    "hooks"
+  ]
 }
